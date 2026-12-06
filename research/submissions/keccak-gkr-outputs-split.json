@@ -1,0 +1,55 @@
+{
+  "schema_version": 3,
+  "problem": "keccak-proving",
+  "kind": "lemma",
+  "title": "leanVM's Keccak GKR proof, the committed outputs: output_words' scalar is the first claim's committed part, the claim is committed + last, spare slots unread",
+  "claim": "Composes the credited pr-176 (Ke.eq_tables) with the first claim's split, in a leanVM Keccak GKR proof at the track's pinned leanVM daa95928. verify_keccak (verifier/src/keccak.rs L250-268) sets the first claim's value to committed + last: last is eq(segment, S - 1) dot(lanes, output) from the caller's claim on the permutation's output, committed the scalar the prover sends. Witness::prove (keccak_gkr/src/lib.rs L79-84) sends it as open.rs output_words (L118-125): every one of the 2^slot_log slots of the committed block as a word at the instance point (mle_eval), dotted with word_weights (L106-112), bit 0 of slot_weights (L46-57) from slot 25 (1 + m) + lane, segment m's output being committed as segment m + 1's input. Over any field of characteristic two, with the committed words read as field elements bit z weighing e z (e 0 = 1, F128::new(1 << z, 0)), whenever segment m's output is committed as segment m + 1's input, the 25 S slots fit the 2^slot_log committed ones and the segment point addresses the S segments, the selected theorem Kow.outputs_split states: (1) the scalar output_words sends is the first claim's part on the committed segment outputs, the sum over m < S - 1 of eq(segment, m) eq(r_lane, lane) eq(instance, i) times the output words; (2) the first claim's true value is committed + last, as verify_keccak sets it; (3) the sent scalar reads only the committed outputs' slots: it is the same for any committed block that agrees on slots 25 (1 + m) + lane, whatever the spare slots past slots (lean_vm_core's keccak_value columns, which the doc says ride there) or segment 0's input slots hold. The proof collapses word_weights' indicator onto the output slots, reads the three eq tables by pr-176 clause 1 and peels the last segment off the sum.",
+  "novelty": "Checked on 2026-12-06 by listing every PR title on keccak-proving and verified-ethereum. The credited pr-174 covers open.rs slices and states that output_words, open_outputs and the opening's sumcheck are not covered; no credited or open PR proves the first claim's committed + last split or that the committed scalar ignores the spare and input slots.",
+  "prior_art": [
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/stable_prover/keccak_gkr/src/open.rs",
+      "relationship": "output_words, word_weights, slot_weights; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/verifier/src/keccak.rs",
+      "relationship": "verify_keccak's committed + last; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/MuncleUscles/keccak-proving/pull/174",
+      "relationship": "Credited. open.rs slices; explicitly leaves output_words and open_outputs uncovered."
+    }
+  ],
+  "research_direction": "Ladder 4: completeness and soundness of the pinned Keccak GKR reduction, the committed segment outputs and the first claim's split",
+  "provenance": {
+    "mode": "formalization",
+    "sources": [
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/stable_prover/keccak_gkr/src/open.rs",
+        "title": "leanVM stable_prover keccak_gkr open.rs and lib.rs, verifier keccak.rs (Rust), pinned",
+        "authors": [
+          "leanEthereum contributors"
+        ],
+        "relationship": "The routines transcribed and refined; code and license remain upstream's.",
+        "priority_evidence": "Pinned commit daa959283d51d0c63bb85b475db02f271df5ba84 (the track README's leanVM pin) predates this submission; read on 2026-12-06."
+      }
+    ],
+    "discovery_basis": "Read output_words and word_weights after pr-174 left them open, and proved they give the first claim's committed part, reading only the output slots."
+  },
+  "evidence": {
+    "kind": "formal",
+    "artifact_path": "research/artifacts/keccak-gkr-outputs-split.json",
+    "reproduce": "Use the track-pinned tools: pnp check research/submissions/keccak-gkr-outputs-split.json --lean. Axioms: propext, Classical.choice, Quot.sound."
+  },
+  "dependencies": [
+    {
+      "id": "pr-176-7098d9fc14a9-fecb7499cdf2",
+      "use": "Definitions Ke.serial, Ke.eqv. Selected theorem Ke.eq_tables, clause 1: the segment, lane and instance eq tables (eq_table, mle_eval's weights) are eq.",
+      "importance": "Reads the code's three tables as eq at the claim point."
+    }
+  ],
+  "attribution": {
+    "wallet": "0xC5Dcc18f5b320CBc9873c01Ba3df2876690D002C",
+    "contributions": "Target, transcription, statement and Lean by JspIIV with an AI agent; compiled locally with Lean 4.36.0 and Mathlib fc4f59e5, axioms checked."
+  },
+  "limitations": "mle_eval is modelled as its eq-weighted sum; the outputs opening's product sumcheck and the inputs are not covered. Completeness of the split and the read set; the bits' embedding e is abstract with e 0 = 1."
+}
