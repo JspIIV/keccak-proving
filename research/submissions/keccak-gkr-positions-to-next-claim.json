@@ -1,0 +1,60 @@
+{
+  "schema_version": 3,
+  "problem": "keccak-proving",
+  "kind": "lemma",
+  "title": "leanVM's Keccak GKR prover, step 4 to the next claim: prove_positions' last round, its t at local, and next_weights' beta batch",
+  "claim": "Composes the credited pr-175 (Kq.position_rounds, each round of step 4 sends the honest cubic) and pr-176 (Ke.eq_tables: eq_table fills eq(r, .), and its tensor split) into the end of a layer of a leanVM Keccak GKR proof at the track's pinned leanVM daa95928: layer.rs prove_positions (L157-176) folds its weights and its three shift tables at each of its eleven challenges and returns the point local and t, the tables at the folded entry 0; prove_layer (L62-71) samples beta, and protocol.rs next_weights (L47-56) builds, before linear_transpose, w[j] += eq[j], w[along(j,1)] += beta eq[j], w[along(j,2)] += beta^2 eq[j] from eq = eq_table(local). Over any field of characteristic two, the selected theorem Kv.positions_to_next states, for the challenges local = cs ++ [c]: (1) the last round's polynomial, on the tables folded at the first ten challenges, evaluates at c to the step-4 summand at the multilinear extensions at local of the weights and of the three shifted tables, the value the verifier checks against t; (2) every returned t[k] is that extension, sum over the 1600 positions j of eq(local, j) T[along(j, k)]; (3) t[0] + beta t[1] + beta^2 t[2], the claim beta batches, equals sum over positions i of w[i] T[i] with w built by next_weights' loop from eq_table(local), the weights the layer's next claim carries into the linear map. The proof shows that folding at every challenge leaves the eq-weighted sum, splitting eq one variable at a time by pr-176 clause 2 at L = 1, applies pr-175 clause 1 to the last round, and reads eq_table(local) by pr-176 clause 1.",
+  "novelty": "Checked on 2026-12-06 by listing every PR title on keccak-proving and verified-ethereum. pr-175 gives each round of step 4 and the cube's start sum, not the tables after all eleven folds, what prove_positions returns, or how beta and next_weights use it; pr-176 builds eq tables only. pr-142 bounds the beta challenge's soundness on the verifier side, not the prover's next_weights.",
+  "prior_art": [
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/stable_prover/keccak_gkr/src/layer.rs",
+      "relationship": "prove_positions' folds and return, prove_layer's beta; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/stable_prover/keccak_gkr/src/protocol.rs",
+      "relationship": "next_weights' loop; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/MuncleUscles/keccak-proving/pull/138",
+      "relationship": "Credited. Completeness of the layer's equations; no prover routine."
+    }
+  ],
+  "research_direction": "Ladder 4: completeness of the pinned stable prover's Keccak GKR layer, from the bit-position sumcheck to the next claim",
+  "provenance": {
+    "mode": "formalization",
+    "sources": [
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/stable_prover/keccak_gkr/src/layer.rs",
+        "title": "leanVM stable_prover keccak_gkr layer.rs and protocol.rs (Rust), pinned",
+        "authors": [
+          "leanEthereum contributors"
+        ],
+        "relationship": "The routines transcribed and refined; code and license remain upstream's.",
+        "priority_evidence": "Pinned commit daa959283d51d0c63bb85b475db02f271df5ba84 (the track README's leanVM pin) predates this submission; read on 2026-12-06."
+      }
+    ],
+    "discovery_basis": "Read prove_positions' end and next_weights after the credited pr-175 and pr-176, and composed them into the claim the layer leaves."
+  },
+  "evidence": {
+    "kind": "formal",
+    "artifact_path": "research/artifacts/keccak-gkr-positions-to-next-claim.json",
+    "reproduce": "Use the track-pinned tools: pnp check research/submissions/keccak-gkr-positions-to-next-claim.json --lean. Axioms: propext, Classical.choice, Quot.sound."
+  },
+  "dependencies": [
+    {
+      "id": "pr-175-c3d92bc5e6b8-4fd793be23f1",
+      "use": "Definitions Kq.round, Kq.fold, Kq.shift, Kq.pad, Kq.summand, Kq.along. Selected theorem Kq.position_rounds, clause 1: the last round's polynomial at its challenge is the summand over the tables folded there.",
+      "importance": "The honest last round; without it position_round's coefficients would be re-proved."
+    },
+    {
+      "id": "pr-176-7098d9fc14a9-fecb7499cdf2",
+      "use": "Definitions Ke.serial, Ke.eqv. Selected theorem Ke.eq_tables, clause 2 (the tensor split at L = 1, which makes each fold one variable of eq) and clause 1 (eq_table(local) entries are eq).",
+      "importance": "Identifies the folded tables with multilinear extensions at local, and next_weights' table with eq."
+    }
+  ],
+  "attribution": {
+    "wallet": "0xC5Dcc18f5b320CBc9873c01Ba3df2876690D002C",
+    "contributions": "Target, transcription, statement and Lean by JspIIV with an AI agent; compiled locally with Lean 4.36.0 and Mathlib fc4f59e5, axioms checked."
+  },
+  "limitations": "Composition of pr-175 and pr-176 with prove_positions' folds and next_weights' loop; linear_transpose and the linear map are not modelled, so the claim is stated on the state before it. Tables and weights are arbitrary field-valued, the field any of characteristic two. Completeness only."
+}
