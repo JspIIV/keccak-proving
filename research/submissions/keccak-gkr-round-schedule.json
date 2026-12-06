@@ -1,0 +1,55 @@
+{
+  "schema_version": 3,
+  "problem": "keccak-proving",
+  "kind": "lemma",
+  "title": "leanVM's Keccak GKR proof, its round schedule: for every depth the committed segments compute FIPS 202 Keccak-f and the layers check all 24 rounds once",
+  "claim": "Composes the credited pr-10 (Bound24.keccakF, FIPS 202 Keccak-f[1600] as rounds RC, and Bound24.result, its 1600-AND rounds and 38400-AND permutation) with the segment schedule of a leanVM Keccak GKR proof at the track's pinned leanVM daa95928. The prover commits a state every depth rounds (keccak_gkr/src/lib.rs L6-11, witness.rs run_block), Shape::round(segment, step) = depth (segment + 1) - step (witness.rs L82-85) is the round whose output segment claims after step layers, and verify_layer checks layer step of segment segment against KECCAK_RC[depth (segment + 1) - step - 1] (verifier/src/keccak.rs L143). For every depth d and segment count S with d S = 24, the selected theorem Ksg.round_schedule states: (1) the committed states, segment m running rounds d m .. d m + d of RC from the one before, end after the S segments at Keccak-f of the input, for every input: segmenting preserves the round count and the permutation; (2) the constant verify_layer uses for layer step < d of segment m < S is entry d - 1 - step of segment m's own constants, so the layers walk each segment's rounds from its output back, and its index is Shape::round(m, step) - 1; (3) every one of the 24 rounds is checked exactly once: distinct layers use distinct constants and every round's constant is used by some layer; (4) by pr-10, the round each layer checks has a 1600-AND circuit and the whole permutation a 24 * 1600 = 38400-AND one. The proof shows the committed state after m segments is rounds of the first d m constants by induction (List.take_add, foldl_append), and the index is d m + (d - 1 - step), whose quotient and remainder by d give the segment and the step.",
+  "novelty": "Checked on 2026-12-06 by listing every PR title on keccak-proving and verified-ethereum. pr-10 defines Keccak-f and its circuits for the whole permutation; the GKR soundness results (pr-138, pr-142, pr-155, pr-164) take a round constant per layer as given. None proves that the pinned depth segmentation computes Keccak-f for every admissible depth, or that verify_layer's KECCAK_RC index schedule checks each of the 24 rounds exactly once and agrees with Shape::round.",
+  "prior_art": [
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/verifier/src/keccak.rs",
+      "relationship": "verify_layer's KECCAK_RC index; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/stable_prover/keccak_gkr/src/witness.rs",
+      "relationship": "Shape::round and run_block's committed states; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/MuncleUscles/keccak-proving/pull/10",
+      "relationship": "Credited. FIPS 202 Keccak-f[1600] and its AND circuits."
+    }
+  ],
+  "research_direction": "Equivalence of the pinned Keccak GKR proof's segment schedule to FIPS 202 Keccak-f[1600] at every admissible depth, round count preserved",
+  "provenance": {
+    "mode": "formalization",
+    "sources": [
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/verifier/src/keccak.rs",
+        "title": "leanVM verifier keccak.rs and stable_prover keccak_gkr witness.rs (Rust), pinned",
+        "authors": [
+          "leanEthereum contributors"
+        ],
+        "relationship": "The routines transcribed and refined; code and license remain upstream's.",
+        "priority_evidence": "Pinned commit daa959283d51d0c63bb85b475db02f271df5ba84 (the track README's leanVM pin) predates this submission; read on 2026-12-06."
+      }
+    ],
+    "discovery_basis": "Read verify_layer's round constant index next to Shape::round and checked the schedule against the credited pr-10 Keccak-f."
+  },
+  "evidence": {
+    "kind": "formal",
+    "artifact_path": "research/artifacts/keccak-gkr-round-schedule.json",
+    "reproduce": "Use the track-pinned tools: pnp check research/submissions/keccak-gkr-round-schedule.json --lean. Axioms: propext, Classical.choice, Quot.sound."
+  },
+  "dependencies": [
+    {
+      "id": "pr-10-aa398be78c2d-f6c115ff234a",
+      "use": "Definitions Bound24.RC, Bound24.rounds, Bound24.keccakF, Bound24.circuitRound, Bound24.permutation, Bound24.Bound. Selected theorem Bound24.result: each round's circuit has 1600 ANDs and the permutation's 38400.",
+      "importance": "The FIPS 202 permutation the schedule must compute, and the cost of the rounds the layers check."
+    }
+  ],
+  "attribution": {
+    "wallet": "0xC5Dcc18f5b320CBc9873c01Ba3df2876690D002C",
+    "contributions": "Target, transcription, statement and Lean by JspIIV with an AI agent; compiled locally with Lean 4.36.0 and Mathlib fc4f59e5, axioms checked."
+  },
+  "limitations": "The states are pr-10's Keccak-f states; the witness' bit slicing and the layers' claims are not covered here. Depths with d S = 24; the 2^seg_log padding of segments is not modelled."
+}
