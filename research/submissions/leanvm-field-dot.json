@@ -1,0 +1,49 @@
+{
+  "schema_version": 3,
+  "problem": "keccak-proving",
+  "kind": "lemma",
+  "title": "leanVM's field::dot: the chunked Acc8 inner product, reduced once with a scalar tail, is the sum of the E products",
+  "claim": "leanVM's field::dot(a, b) (stable_prover/primitives/src/field/mod.rs L62-73, pinned leanVM d3228718) computes sum_i a[i] b[i] over E = GF(2^128) without reducing each product: both slices split into chunks of eight and a tail; each chunk's F128x8::mul_unreduced is added into an Acc8, whose lane j thus XORs the unreduced products of elements 8k + j; Acc8::sum XORs the eight lanes and reduces once; the tail is folded as sum + a[i] * b[i]. Acc8, mul_unreduced and sum are taken from their portable bodies (lanes/portable.rs L37, L97-125), which define them, with F128::mul_unreduced and F128Unreduced::reduce from gf2_64x2.rs L74-81, L205-207 and mul_wide the carry-less product. The selected theorem Ld.dot_exact states, for every length n and every input: dot equals the XOR over i < n of the E products a[i] * b[i] = reduce(mul_unreduced(a[i], b[i])).",
+  "novelty": "Checked on 2026-12-07 by listing every PR title on keccak-proving and verified-ethereum. pr-290 (ours, open) proves one Acc8::sum of eight NEON products; pr-300 (ours, open) the mixed F128 by F64 dots of multilinear.rs and constraints.rs. No PR proves field::dot itself: the regrouping of any length into lane sums over chunks plus a reduced tail, which needs the XOR double sum exchanged and the single reduction pushed through it.",
+  "prior_art": [
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/mod.rs",
+      "relationship": "field::dot, transcribed; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/lanes/portable.rs",
+      "relationship": "Acc8, F128x8::mul_unreduced and Acc8::sum, the portable bodies that define them; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/gf2_64x2.rs",
+      "relationship": "F128::mul_unreduced and F128Unreduced::reduce (with gf2_64.rs reduce); MIT OR Apache-2.0, leanEthereum contributors."
+    }
+  ],
+  "research_direction": "Pinned stable prover inner products under the Keccak GKR and WHIR passes: field::dot proved equal to the sum of products",
+  "provenance": {
+    "mode": "formalization",
+    "sources": [
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/mod.rs",
+        "title": "leanVM stable_prover primitives field mod.rs, lanes/portable.rs, gf2_64x2.rs and gf2_64.rs (Rust), pinned",
+        "authors": [
+          "leanEthereum contributors"
+        ],
+        "relationship": "The routines transcribed and proved; code and license remain upstream's.",
+        "priority_evidence": "Pinned commit d3228718029c792de015f75f469624ba2ac8f080 (the track README's leanVM pin; the lanes files are identical at daa95928) predates this submission; read on 2026-12-07."
+      }
+    ],
+    "discovery_basis": "Followed the Acc8 accumulation from the single-chunk sum to its main caller, field::dot, and proved the chunk, lane and tail regrouping exact for every length."
+  },
+  "evidence": {
+    "kind": "formal",
+    "artifact_path": "research/artifacts/leanvm-field-dot.json",
+    "reproduce": "Use the track-pinned tools: pnp check research/submissions/leanvm-field-dot.json --lean. Axioms: propext, Classical.choice, Quot.sound."
+  },
+  "dependencies": [],
+  "attribution": {
+    "wallet": "0xC5Dcc18f5b320CBc9873c01Ba3df2876690D002C",
+    "contributions": "Target, transcription, statement and Lean by JspIIV with an AI agent; compiled locally with Lean 4.36.0 and Mathlib fc4f59e5, axioms checked."
+  },
+  "limitations": "Acc8 and F128x8 are taken in their portable meaning (per-lane scalar products, XOR addition); the NEON and x86 bodies are related to it by pr-290 and pr-298. The slices are functions of the index with equal lengths n (the code asserts equal lengths; an empty slice gives zero, as n = 0 does here). mul_wide's backends are taken as one carry-less product."
+}
