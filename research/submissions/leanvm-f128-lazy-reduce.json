@@ -1,0 +1,53 @@
+{
+  "schema_version": 3,
+  "problem": "keccak-proving",
+  "kind": "lemma",
+  "title": "leanVM's lazy F128 reduction: NEON's Acc8 sum of unreduced products, the reduced sum of two, mul_base and the scalar square are the products",
+  "claim": "leanVM's prover multiplies E = GF(2^128) elements eight lanes at a time and reduces late, at the track's pinned leanVM d3228718 (stable_prover/primitives/src/field; lanes files identical at daa95928). On NEON, F128x8::mul_unreduced keeps each lane's schoolbook pair [d0, d1] (lanes/neon.rs L114-117); Acc8 + Acc8 XORs pairs, Acc8::reduce maps reduce_pair over the lanes, and Acc8::sum XORs all eight pairs and reduces once (L146-163). pcs/src/whir_lanes.rs L64-92 folds lanes as (alpha * f + beta * xf).reduce() + g on exactly this. F128x8::mul_base_unreduced (L119-133) multiplies each coefficient of lane i by k[i]. The scalar mul_base(k) and square (gf2_64x2.rs L84-105) skip half the work of mul: one mul_wide per coefficient, and [c0 c0 ^ c1 c1, (c1 c1) << 1] with the cross term left out. With mul_wide as the carry-less product, the selected theorem Lf.lazy_exact states, for every input: (1) Acc8::sum(mul_unreduced(a, b)) is the XOR of the eight scalar products a[i] * b[i]; (2) reduce_pair of the XOR of two unreduced products is the XOR of the two products; (3) NEON's mul_base lanes equal the scalar mul_base, which equals the product by (k, 0); (4) for qword coefficients, the scalar square equals a * a.",
+  "novelty": "Checked on 2026-12-07 by listing every PR title on keccak-proving and verified-ethereum. pr-285 (ours, open) proves one NEON and one x86 product equal to the scalar product, each reduced at once; no PR proves the lazy path: that XORing unreduced schoolbook pairs and reducing once is sound (reduce is GF(2)-linear), that the eight-lane Acc8::sum and the whir_lanes fold's combined reduction give the sums of the products, or that the scalar mul_base and square, which skip the cross terms, are the product. pr-225 and pr-137 treat the scalar arithmetic of other files.",
+  "prior_art": [
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/lanes/neon.rs",
+      "relationship": "F128x8::mul_unreduced, mul_base_unreduced, Acc8::reduce and Acc8::sum with schoolbook and reduce_pair, transcribed; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/gf2_64x2.rs",
+      "relationship": "The scalar mul_unreduced, reduce, mul_base and square (with gf2_64.rs reduce and portable.rs mul_wide); MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/pcs/src/whir_lanes.rs",
+      "relationship": "The fold (alpha * f + beta * xf).reduce() + g that relies on the reduced sum; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://developer.arm.com/architectures/instruction-sets/intrinsics/",
+      "relationship": "Arm intrinsics: PMULL / PMULL2, EXT, SHL, USHR, ZIP1, DUP (element) and EOR / EOR3, read as specified."
+    }
+  ],
+  "research_direction": "Pinned stable prover primitives under the Keccak GKR passes and the WHIR fold: the lazy F128 reduction, proved to give the sums of the products for every input",
+  "provenance": {
+    "mode": "formalization",
+    "sources": [
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/lanes/neon.rs",
+        "title": "leanVM stable_prover primitives field lanes neon.rs, gf2_64x2.rs, gf2_64.rs and pcs whir_lanes.rs (Rust), pinned",
+        "authors": [
+          "leanEthereum contributors"
+        ],
+        "relationship": "The routines transcribed and proved; code and license remain upstream's.",
+        "priority_evidence": "Pinned commit d3228718029c792de015f75f469624ba2ac8f080 (the track README's leanVM pin; the lanes files are identical at daa95928) predates this submission; read on 2026-12-07."
+      }
+    ],
+    "discovery_basis": "Followed the eight-lane products from F128x8 to Acc8 and the WHIR fold, where reduction is deferred past XOR accumulation, and proved the deferral exact."
+  },
+  "evidence": {
+    "kind": "formal",
+    "artifact_path": "research/artifacts/leanvm-f128-lazy-reduce.json",
+    "reproduce": "Use the track-pinned tools: pnp check research/submissions/leanvm-f128-lazy-reduce.json --lean. Axioms: propext, Classical.choice, Quot.sound."
+  },
+  "dependencies": [],
+  "attribution": {
+    "wallet": "0xC5Dcc18f5b320CBc9873c01Ba3df2876690D002C",
+    "contributions": "Target, transcription, statement and Lean by JspIIV with an AI agent; compiled locally with Lean 4.36.0 and Mathlib fc4f59e5, axioms checked."
+  },
+  "limitations": "NEON only; the x86 Acc8 (Karatsuba, lane_sum, spread over YMM/ZMM registers) is not modelled. Intrinsics are taken as Arm specifies them, and mul_wide's backends as one carry-less product (the portable loop). Qwords are natural numbers; F128x8 and F64x8 lanes are indexed per element, the transmutes being the little-endian orders they are. The whir fold itself is cited, not transcribed."
+}
