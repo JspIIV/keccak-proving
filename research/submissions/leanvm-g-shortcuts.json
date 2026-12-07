@@ -1,0 +1,45 @@
+{
+  "schema_version": 3,
+  "problem": "keccak-proving",
+  "kind": "lemma",
+  "title": "leanVM's mul_by_g and div_by_g: the shift-and-fold shortcuts are the K product by g and its inverse",
+  "claim": "leanVM's prover multiplies and divides K = GF(2^64) elements by the generator g = x through two branch-light shortcuts, at the track's pinned leanVM d3228718 (stable_prover/primitives/src/field/mod.rs L19-37): mul_by_g(a) = (a << 1) ^ (R64 * (a >> 63)) and div_by_g(a) = if a & 1 == 1 { (a ^ R64) >> 1 | 1 << 63 } else { a >> 1 }, R64 = 0x1B encoding x^64 = x^4 + x^3 + x + 1. They build g-power tables at compile time and step the index column, while K multiplication is reduce(mul_wide(a, b)) (gf2_64.rs L93-99, L136-141) with mul_wide the carry-less product. The selected theorem Lm.g_shortcuts states, for every u64 a: mul_by_g(a) equals the K product reduce(mul_wide(a, 2)), div_by_g(mul_by_g(a)) = a, and mul_by_g(div_by_g(a)) = a, so div_by_g is division by g.",
+  "novelty": "Checked on 2026-12-07 by listing every PR title on keccak-proving and verified-ethereum and grepping the research branch for mul_by_g and div_by_g: no record mentions either. pr-137 proves scalar GF(2^64) multiplication; pr-294 and pr-303 (ours, open) the eight-lane products. None relates the shift-and-fold shortcuts to the field product or proves them mutually inverse.",
+  "prior_art": [
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/mod.rs",
+      "relationship": "mul_by_g and div_by_g, transcribed; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/gf2_64.rs",
+      "relationship": "The K product reduce(mul_wide(a, b)) and R64 the shortcuts are compared against; MIT OR Apache-2.0, leanEthereum contributors."
+    }
+  ],
+  "research_direction": "Pinned stable prover field helpers under the Keccak GKR index column: g shortcuts proved to be the K product and its inverse",
+  "provenance": {
+    "mode": "formalization",
+    "sources": [
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/mod.rs",
+        "title": "leanVM stable_prover primitives field mod.rs and gf2_64.rs (Rust), pinned",
+        "authors": [
+          "leanEthereum contributors"
+        ],
+        "relationship": "The routines transcribed and proved; code and license remain upstream's.",
+        "priority_evidence": "Pinned commit d3228718029c792de015f75f469624ba2ac8f080 (the track README's leanVM pin; the lanes files are identical at daa95928) predates this submission; read on 2026-12-07."
+      }
+    ],
+    "discovery_basis": "Read the const helpers that build g-power tables and checked each against the K product, then proved the shift-and-fold forms exact and mutually inverse."
+  },
+  "evidence": {
+    "kind": "formal",
+    "artifact_path": "research/artifacts/leanvm-g-shortcuts.json",
+    "reproduce": "Use the track-pinned tools: pnp check research/submissions/leanvm-g-shortcuts.json --lean. Axioms: propext, Classical.choice, Quot.sound."
+  },
+  "dependencies": [],
+  "attribution": {
+    "wallet": "0xC5Dcc18f5b320CBc9873c01Ba3df2876690D002C",
+    "contributions": "Target, transcription, statement and Lean by JspIIV with an AI agent; compiled locally with Lean 4.36.0 and Mathlib fc4f59e5, axioms checked."
+  },
+  "limitations": "u64 values are natural numbers below 2^64, with Rust's wrapping shift taken as mod 2^64. mul_wide's backends are taken as one carry-less product (the portable loop). The g-power tables and the index column that use the shortcuts are cited, not transcribed."
+}
