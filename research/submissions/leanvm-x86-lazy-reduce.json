@@ -1,0 +1,53 @@
+{
+  "schema_version": 3,
+  "problem": "keccak-proving",
+  "kind": "lemma",
+  "title": "leanVM's x86 lazy F128 reduction: Karatsuba lanes, Acc8::sum with lane_sum and mul_base via spread give the scalar products on AVX2 and AVX-512",
+  "claim": "On x86 the prover multiplies E = GF(2^128) elements eight lanes at a time and reduces late, at the track's pinned leanVM d3228718 (stable_prover/primitives/src/field/lanes/x86.rs; identical at daa95928), element l r + j in 128-bit lane j of register r (l = 2 on AVX2, 4 on AVX-512). F128x8::mul_unreduced (L141-144) keeps each lane's karatsuba pair [d0, d1] (L403-409); Acc8 + Acc8 XORs pairs; Acc8::reduce maps reduce_pair (reduce_qwords on unpacklo / unpackhi with the G_SPILL lookup); Acc8::sum (L166-176) XORs the registers' pairs, takes v::lane_sum (the XOR of a register's 128-bit lanes as u128) of each and the scalar reduce of both; F128x8::mul_base_unreduced (L146-153) spreads k with v::spread (permute4x64_epi64 0x50 / 0xFA on AVX2, permutexvar_epi64 on AVX-512). pcs/src/whir_lanes.rs L64-92 folds lanes as (alpha * f + beta * xf).reduce() + g on this. With mul_wide as the carry-less product, the selected theorem Lx.lazy_x86 states, for every input: (1) Acc8::sum(mul_unreduced(a, b)) is the XOR of the eight scalar products, on AVX2 and on AVX-512; (2) reduce_pair of the XOR of two Karatsuba pairs is the XOR of the two products; (3) mul_base_unreduced(a, k).reduce() is the scalar mul_base(a[i], k[i]) at every element, on AVX2 and on AVX-512.",
+  "novelty": "Checked on 2026-12-07 by listing every PR title on keccak-proving and verified-ethereum. pr-290 (ours, open) proves the lazy path on NEON and pr-285 one x86 product reduced at once; no PR models x86's Acc8: the per-register Karatsuba pairs, lane_sum followed by the scalar reduce, or spread's lane placement of the base scalars on AVX2 and AVX-512.",
+  "prior_art": [
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/lanes/x86.rs",
+      "relationship": "F128x8::mul_unreduced, mul_base_unreduced, Acc8::reduce / sum, karatsuba, reduce_pair, lane_sum and spread, transcribed; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/gf2_64x2.rs",
+      "relationship": "The scalar mul_unreduced, reduce and mul_base that define the products (with gf2_64.rs reduce); MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/pcs/src/whir_lanes.rs",
+      "relationship": "The fold that relies on the reduced sum; MIT OR Apache-2.0, leanEthereum contributors."
+    },
+    {
+      "reference": "https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html",
+      "relationship": "Intel SDM: VPCLMULQDQ, PSHUFD, VPUNPCKL/HQDQ, VPSHUFB, VPERMQ, VPERMQ (var) and the 128-bit extracts, read as specified."
+    }
+  ],
+  "research_direction": "Pinned stable prover primitives under the Keccak GKR passes and the WHIR fold: x86's lazy F128 reduction, proved exact for every input",
+  "provenance": {
+    "mode": "formalization",
+    "sources": [
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/primitives/src/field/lanes/x86.rs",
+        "title": "leanVM stable_prover primitives field lanes x86.rs, gf2_64x2.rs and gf2_64.rs (Rust), pinned",
+        "authors": [
+          "leanEthereum contributors"
+        ],
+        "relationship": "The routines transcribed and proved; code and license remain upstream's.",
+        "priority_evidence": "Pinned commit d3228718029c792de015f75f469624ba2ac8f080 (the track README's leanVM pin; the lanes files are identical at daa95928) predates this submission; read on 2026-12-07."
+      }
+    ],
+    "discovery_basis": "Followed x86's eight-lane products through Acc8, lane_sum and spread, and proved the deferred reduction and lane placement exact on both register widths."
+  },
+  "evidence": {
+    "kind": "formal",
+    "artifact_path": "research/artifacts/leanvm-x86-lazy-reduce.json",
+    "reproduce": "Use the track-pinned tools: pnp check research/submissions/leanvm-x86-lazy-reduce.json --lean. Axioms: propext, Classical.choice, Quot.sound."
+  },
+  "dependencies": [],
+  "attribution": {
+    "wallet": "0xC5Dcc18f5b320CBc9873c01Ba3df2876690D002C",
+    "contributions": "Target, transcription, statement and Lean by JspIIV with an AI agent; compiled locally with Lean 4.36.0 and Mathlib fc4f59e5, axioms checked."
+  },
+  "limitations": "Intrinsics are taken as the Intel manual defines them, mul_wide's backends as one carry-less product (the portable loop). Registers are modelled per 128-bit lane; lane_sum is modelled as the XOR of a register's lanes (its AVX-512 tree is an XOR of the same four). The whir fold is cited, not transcribed. The cfg selection between backends is not modelled."
+}
