@@ -1,0 +1,41 @@
+{
+  "schema_version": 3,
+  "problem": "keccak-proving",
+  "kind": "lemma",
+  "title": "leanVM's additive NTT: inverse_transform undoes the forward transform for every input, size and twiddle table",
+  "claim": "leanVM's PCS encodes with an additive NTT over K and decodes with inverse_transform (stable_prover/pcs/src/ntt.rs, pinned leanVM d3228718). Data holds num_ntts interleaved lanes of 2^log_d rows, word row * num_ntts + lane. At each layer, half = num_ntts << (log_d - layer - 1) words, the data splits into blocks of 2 half words and block b pairs word top with bot = top + half under t = twiddle(layer, b): forward (L34-39) sets u' = u + v t, v' = v + u'; inverse (L41-46) sets v = v' + u', u = u' + v t. The reference forward_scalar (L327-346, the transform the cache-blocked encoder is tested against) runs layers 0 to log_d - 1; inverse_transform (L310-322) runs them from log_d - 1 down to 0 with chunks_exact(2 half). The selected theorem Lr.ntt_roundtrip states, in every commutative ring of characteristic 2 (K = GF(2^64) is one), for every twiddle function, every num_ntts > 0, every log_d and all data: inverse_transform(forward_scalar(data)) = data at every word.",
+  "novelty": "Checked on 2026-12-07 by listing every PR title on keccak-proving and verified-ethereum and grepping the research branch for inverse_transform and the NTT butterflies: no record covers pcs/src/ntt.rs. No PR proves that the decoder's layer order, block split and inverse butterfly undo the forward transform; the proof needs no property of the twiddles, so it holds for every table, not only the standard one.",
+  "prior_art": [
+    {
+      "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/pcs/src/ntt.rs",
+      "relationship": "forward, inverse, inverse_transform and forward_scalar, transcribed; MIT OR Apache-2.0, leanEthereum contributors."
+    }
+  ],
+  "research_direction": "Pinned stable prover PCS encoder under the Keccak GKR commitments: the additive NTT's decoder proved to undo the encoder",
+  "provenance": {
+    "mode": "formalization",
+    "sources": [
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/d3228718029c792de015f75f469624ba2ac8f080/crates/stable_prover/pcs/src/ntt.rs",
+        "title": "leanVM stable_prover pcs ntt.rs (Rust), pinned",
+        "authors": [
+          "leanEthereum contributors"
+        ],
+        "relationship": "The routines transcribed and proved; code and license remain upstream's.",
+        "priority_evidence": "Pinned commit d3228718029c792de015f75f469624ba2ac8f080 (the track README's leanVM pin; the lanes files are identical at daa95928) predates this submission; read on 2026-12-07."
+      }
+    ],
+    "discovery_basis": "Read the encoder's butterflies and the decoder's reversed layer loop, and proved each layer's inverse butterfly undoes the forward one on every block, hence the whole transform."
+  },
+  "evidence": {
+    "kind": "formal",
+    "artifact_path": "research/artifacts/leanvm-ntt-roundtrip.json",
+    "reproduce": "Use the track-pinned tools: pnp check research/submissions/leanvm-ntt-roundtrip.json --lean. Axioms: propext, Classical.choice, Quot.sound."
+  },
+  "dependencies": [],
+  "attribution": {
+    "wallet": "0xC5Dcc18f5b320CBc9873c01Ba3df2876690D002C",
+    "contributions": "Target, transcription, statement and Lean by JspIIV with an AI agent; compiled locally with Lean 4.36.0 and Mathlib fc4f59e5, axioms checked."
+  },
+  "limitations": "K is abstracted as any commutative ring with 2 = 0 and the twiddles as an arbitrary function of (layer, block). The forward side is forward_scalar, the reference the cache-blocked transform is tested against (its equality to transform is not proved here). Data is a function of the word index; words past the data are carried along unchanged in meaning."
+}
