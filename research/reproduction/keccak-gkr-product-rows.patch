@@ -1,0 +1,269 @@
+diff --git a/crates/stable_prover/keccak_gkr/src/kernels.rs b/crates/stable_prover/keccak_gkr/src/kernels.rs
+index ac8ae1b..7a964a8 100644
+--- a/crates/stable_prover/keccak_gkr/src/kernels.rs
++++ b/crates/stable_prover/keccak_gkr/src/kernels.rs
+@@ -54,9 +54,15 @@ pub fn field_map(images: &[F128; 8]) -> FieldMap {
+ 
+ /// `sum over i of maps[i](byte n of bytes(i))` for each `n` of 64: a linear map of many bytes, 64 at a time.
+ pub fn map_sums(maps: &[FieldMap], bytes: impl Fn(usize) -> Run) -> [u128; 64] {
++    let mut sums = [[0u64; 8]; 16];
++    accumulate_map_sums(maps, bytes, &mut sums);
++    transpose_bytes(&sums)
++}
++
++/// Add a tile's contributions in byte-plane order so several tiles need only one final transpose.
++pub(crate) fn accumulate_map_sums(maps: &[FieldMap], bytes: impl Fn(usize) -> Run, sums: &mut [Run; 16]) {
+     // Four bytes of the sums at a time, which keeps the accumulators in registers.
+     const HELD: usize = 4;
+-    let mut sums = [[0u64; 8]; 16];
+     for (o, sums) in sums.as_chunks_mut::<HELD>().0.iter_mut().enumerate() {
+         for (i, maps) in maps.iter().enumerate() {
+             let x = bytes(i);
+@@ -65,5 +71,4 @@ pub fn map_sums(maps: &[FieldMap], bytes: impl Fn(usize) -> Run) -> [u128; 64] {
+             }
+         }
+     }
+-    transpose_bytes(&sums)
+ }
+diff --git a/crates/stable_prover/keccak_gkr/src/product.rs b/crates/stable_prover/keccak_gkr/src/product.rs
+index 5132e63..10cdc52 100644
+--- a/crates/stable_prover/keccak_gkr/src/product.rs
++++ b/crates/stable_prover/keccak_gkr/src/product.rs
+@@ -11,13 +11,13 @@
+ //! transposed to bytes, gives per coefficient a byte of the run's eight bits, which a [`FieldMap`] of the run's
+ //! weights sends to that sum ([`map_sums`]). A block's sums meet its `eq` weight, and the packs' weights come last.
+ 
+-use primitives::field::lanes::transpose_bits;
++use primitives::field::lanes::{transpose_bits, transpose_bytes};
+ use primitives::field::{Acc8, F128, F128x8, clmul8_low};
+ use primitives::hash::positions::row_positions;
+ use primitives::multilinear::eq_table;
+-use verifier::keccak::{BITS, PRODUCT_BITS};
++use verifier::keccak::PRODUCT_BITS;
+ 
+-use crate::kernels::{FieldMap, ONES, PACKS, PACKS_LOG, Run, embed_run, field_map, map_sums, xor};
++use crate::kernels::{FieldMap, ONES, PACKS, PACKS_LOG, Run, accumulate_map_sums, embed_run, field_map, xor};
+ use crate::layer::Layer;
+ use crate::protocol::Claim;
+ 
+@@ -25,8 +25,11 @@ use crate::protocol::Claim;
+ const PRODUCT_BYTES: usize = PRODUCT_BITS.div_ceil(8);
+ /// A run's product bits: word `PRODUCT_BYTES q + m` holds byte `m` of pack `q`'s products, transposed.
+ const RUN_WORDS: usize = PACKS * PRODUCT_BYTES;
++const RUNS_PER_LANE: usize = 64 / 8;
++const RUNS_PER_ROW: usize = 5 * RUNS_PER_LANE;
+ /// A block's sums: per pack, one per bit of a product.
+ const SUMS: usize = 8 * RUN_WORDS;
++type ByteSums = [Run; 16];
+ 
+ /// `U`, and the 32 packs' parts of it before their weights `eq(point[..5], pack)`, which the skip's binary points
+ /// read.
+@@ -34,15 +37,18 @@ pub(crate) fn polynomial(layer: &Layer, claim: &Claim) -> ([F128; PRODUCT_BITS],
+     let maps: Vec<FieldMap> = claim.weights.as_chunks::<8>().0.iter().map(field_map).collect();
+     let tasks = layer.task_weights(&eq_table(&claim.point[PACKS_LOG..]));
+     // Each worker's scratch rides beside its sums.
+-    let scratch = || (vec![[0; RUN_WORDS]; BITS / 8], Box::new([0; SUMS]));
++    let scratch = || (vec![[0; RUN_WORDS]; RUNS_PER_ROW], Box::new([[[0; 8]; 16]; SUMS / 64]));
+     let (_, sums) = parallel::fold_reduce(
+         layer.n_tasks(),
+         || (scratch(), vec![Acc8::ZERO; SUMS / 8]),
+         |((bits, block), sums), task| {
+             block_sums(&maps, layer.task(task), bits, block);
+             let weight = F128x8::splat(tasks[task]);
+-            for (sum, block) in sums.iter_mut().zip(block.as_chunks::<8>().0) {
+-                *sum += F128x8::from_array(&block.map(F128::from)).mul_unreduced(weight);
++            for (sums, bytes) in sums.as_chunks_mut::<8>().0.iter_mut().zip(block.iter()) {
++                let values = transpose_bytes(bytes);
++                for (sum, values) in sums.iter_mut().zip(values.as_chunks::<8>().0) {
++                    *sum += F128x8::from_array(&values.map(F128::from)).mul_unreduced(weight);
++                }
+             }
+         },
+         |(kept, mut a), (_, b)| {
+@@ -64,16 +70,17 @@ pub(crate) fn polynomial(layer: &Layer, claim: &Claim) -> ([F128; PRODUCT_BITS],
+     (total, per_pack)
+ }
+ 
+-/// A block's sums: entry `8 PRODUCT_BYTES q + c` of `out` is the sum over positions `j` of `maps`' weights times
+-/// coefficient `c` of `chi(q, j)`. `bits` holds each run's product bits.
+-fn block_sums(maps: &[FieldMap], block: &[u64], bits: &mut [[u64; RUN_WORDS]], out: &mut [u128; SUMS]) {
+-    for r in 0..5 {
++/// Generate and consume one Keccak row at a time. The returned byte planes give the
++/// same weighted coefficients as the dense table once the caller transposes them.
++fn block_sums(maps: &[FieldMap], block: &[u64], bits: &mut [[u64; RUN_WORDS]], out: &mut [ByteSums; SUMS / 64]) {
++    out.fill([[0; 8]; 16]);
++    for (r, row_maps) in maps.as_chunks::<RUNS_PER_ROW>().0.iter().enumerate() {
+         for z in (0..64).step_by(8) {
+             // A row of five runs, which `chi` mixes.
+             let js = row_positions(r, z);
+             let e = js.map(|j| embed_run(block, j));
+             for x in 0..5 {
+-                let bits = bits[js[x] / 8].as_chunks_mut::<PRODUCT_BYTES>().0;
++                let bits = bits[x * RUNS_PER_LANE + z / 8].as_chunks_mut::<PRODUCT_BYTES>().0;
+                 for (q, bits) in bits.iter_mut().enumerate() {
+                     let product = chi(e[x][q], e[(x + 1) % 5][q], e[(x + 2) % 5][q]);
+                     *bits = transpose_bits(product)[..PRODUCT_BYTES]
+@@ -82,9 +89,13 @@ fn block_sums(maps: &[FieldMap], block: &[u64], bits: &mut [[u64; RUN_WORDS]], o
+                 }
+             }
+         }
+-    }
+-    for (v, out) in out.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+-        *out = map_sums(maps, |run| bits[run][8 * v..][..8].try_into().expect("eight words"));
++        for (v, sums) in out.iter_mut().enumerate() {
++            accumulate_map_sums(
++                row_maps,
++                |run| bits[run][8 * v..][..8].try_into().expect("eight words"),
++                sums,
++            );
++        }
+     }
+ }
+ 
+@@ -92,3 +103,7 @@ fn block_sums(maps: &[FieldMap], block: &[u64], bits: &mut [[u64; RUN_WORDS]], o
+ fn chi(a: Run, b: Run, c: Run) -> Run {
+     xor(clmul8_low([ONES; 8], xor(a, c)), clmul8_low(b, c))
+ }
++
++#[cfg(test)]
++#[path = "product_replay.rs"]
++mod replay;
+diff --git a/crates/stable_prover/keccak_gkr/src/product_replay.rs b/crates/stable_prover/keccak_gkr/src/product_replay.rs
+new file mode 100644
+index 0000000..d1a6be2
+--- /dev/null
++++ b/crates/stable_prover/keccak_gkr/src/product_replay.rs
+@@ -0,0 +1,133 @@
++// SPDX-License-Identifier: MIT OR Apache-2.0
++use std::hint::black_box;
++use std::time::{Duration, Instant};
++
++use primitives::test_rng::Rng;
++use verifier::keccak::BITS;
++
++use super::*;
++use crate::kernels::map_sums;
++use crate::witness::BLOCK_WORDS;
++
++fn inputs(seed: u64) -> (Vec<FieldMap>, Vec<u64>) {
++    let mut rng = Rng::new(seed);
++    let maps = (0..BITS / 8)
++        .map(|_| field_map(&std::array::from_fn(|_| F128::new(rng.next_u64(), rng.next_u64()))))
++        .collect();
++    let block = (0..BITS * BLOCK_WORDS).map(|_| rng.next_u64()).collect();
++    (maps, block)
++}
++
++fn tiled_block_sums(
++    maps: &[FieldMap],
++    block: &[u64],
++    bits: &mut [[u64; RUN_WORDS]],
++    planes: &mut [ByteSums; SUMS / 64],
++    out: &mut [u128; SUMS],
++) {
++    block_sums(maps, block, bits, planes);
++    for (out, plane) in out.as_chunks_mut::<64>().0.iter_mut().zip(planes) {
++        *out = transpose_bytes(plane);
++    }
++}
++
++#[test]
++fn tiled_product_matches_dense() {
++    let mut dense_scratch = vec![[0; RUN_WORDS]; BITS / 8];
++    let mut tiled_scratch = vec![[0; RUN_WORDS]; RUNS_PER_ROW];
++    let mut planes = Box::new([[[u64::MAX; 8]; 16]; SUMS / 64]);
++    let mut dense = [0; SUMS];
++    let mut tiled = [u128::MAX; SUMS];
++    for seed in 0..8 {
++        let (maps, mut block) = inputs(seed);
++        match seed {
++            1 => block.fill(0),
++            2 => block.fill(u64::MAX),
++            _ => {}
++        }
++        dense_block_sums(&maps, &block, &mut dense_scratch, &mut dense);
++        tiled_block_sums(&maps, &block, &mut tiled_scratch, &mut planes, &mut tiled);
++        assert_eq!(dense, tiled, "block seed {seed}");
++    }
++    assert_eq!(std::mem::size_of_val(dense_scratch.as_slice()), 307_200);
++    assert_eq!(std::mem::size_of_val(tiled_scratch.as_slice()), 61_440);
++    assert_eq!(std::mem::size_of_val(planes.as_ref()), std::mem::size_of_val(&dense));
++}
++
++fn measure(mut f: impl FnMut(&mut [u128; SUMS])) -> (Duration, [u128; SUMS]) {
++    let mut out = [0; SUMS];
++    let start = Instant::now();
++    for _ in 0..32 {
++        f(black_box(&mut out));
++    }
++    (start.elapsed(), out)
++}
++
++#[test]
++#[ignore = "run alone for timing measurements"]
++fn profile_product_tile() {
++    let mut dense_scratch = vec![[0; RUN_WORDS]; BITS / 8];
++    let mut tiled_scratch = vec![[0; RUN_WORDS]; RUNS_PER_ROW];
++    let mut planes = Box::new([[[0; 8]; 16]; SUMS / 64]);
++    let mut dense_times = Vec::new();
++    let mut tiled_times = Vec::new();
++    for seed in 0u64..10 {
++        let (maps, block) = inputs(seed);
++        let mut dense_run =
++            || measure(|out| dense_block_sums(black_box(&maps), black_box(&block), &mut dense_scratch, out));
++        let mut tile_run = || {
++            measure(|out| {
++                tiled_block_sums(
++                    black_box(&maps),
++                    black_box(&block),
++                    &mut tiled_scratch,
++                    &mut planes,
++                    out,
++                )
++            })
++        };
++        let (dense, tiled) = if seed.is_multiple_of(2) {
++            (dense_run(), tile_run())
++        } else {
++            let tile = tile_run();
++            (dense_run(), tile)
++        };
++        assert_eq!(dense.1, tiled.1);
++        if seed != 0 {
++            dense_times.push(dense.0);
++            tiled_times.push(tiled.0);
++        }
++    }
++    dense_times.sort_unstable();
++    tiled_times.sort_unstable();
++    println!(
++        "dense_staging_bytes={} tiled_staging_bytes={} dense_median_ns={} tiled_median_ns={}",
++        std::mem::size_of_val(dense_scratch.as_slice()),
++        std::mem::size_of_val(tiled_scratch.as_slice()),
++        dense_times[4].as_nanos() / 32,
++        tiled_times[4].as_nanos() / 32
++    );
++}
++
++// Dense baseline from the pinned leanVM product.rs.
++fn dense_block_sums(maps: &[FieldMap], block: &[u64], bits: &mut [[u64; RUN_WORDS]], out: &mut [u128; SUMS]) {
++    for r in 0..5 {
++        for z in (0..64).step_by(8) {
++            // A row of five runs, which `chi` mixes.
++            let js = row_positions(r, z);
++            let e = js.map(|j| embed_run(block, j));
++            for x in 0..5 {
++                let bits = bits[js[x] / 8].as_chunks_mut::<PRODUCT_BYTES>().0;
++                for (q, bits) in bits.iter_mut().enumerate() {
++                    let product = chi(e[x][q], e[(x + 1) % 5][q], e[(x + 2) % 5][q]);
++                    *bits = transpose_bits(product)[..PRODUCT_BYTES]
++                        .try_into()
++                        .expect("a product's bytes");
++                }
++            }
++        }
++    }
++    for (v, out) in out.as_chunks_mut::<64>().0.iter_mut().enumerate() {
++        *out = map_sums(maps, |run| bits[run][8 * v..][..8].try_into().expect("eight words"));
++    }
++}
