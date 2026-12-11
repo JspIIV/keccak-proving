@@ -1,0 +1,219 @@
+diff --git a/crates/verifier/src/keccak.rs b/crates/verifier/src/keccak.rs
+index 01f3527..3348f38 100644
+--- a/crates/verifier/src/keccak.rs
++++ b/crates/verifier/src/keccak.rs
+@@ -200,30 +200,41 @@ fn verify_layer(
+ }
+ 
+ /// A sumcheck over the slot: the point it ends on, the weight the claim puts on each slice there, and what is left to match.
+-fn open(
++fn open<const WIDTH: usize>(
+     transcript: &mut Transcript,
+     shape: KeccakShape,
+     claim: &Claim,
+     first: usize,
+     count: usize,
+     value: E,
+-) -> Result<(Vec<E>, [E; 64], E), VerifierError> {
++) -> Result<(Vec<E>, [E; WIDTH], E), VerifierError> {
+     let (slot, value) = sumcheck(transcript, value, 3, &vec![None; shape.slot_bits()])?;
+     // The weight on `(slot, z)` is the segment's eq times the claim's position weight, on the slots of the states
+     // the claim speaks of: segment `m` holds lane `l` at slot `STATE_LANES * (first + m) + l`.
+     // At the slot challenges, each slot's row of 64 scales by `eq(slot, s)`.
+     let segments = eq_kernel(&claim.point[shape.pack_bits()..]);
+     let slots = eq_kernel(&slot);
+-    let mut row = [ZERO; 64];
+-    for segment in 0..count {
+-        for (lane, weights) in claim.weights.chunks(64).enumerate() {
+-            let scale = segments[segment] * slots[STATE_LANES * (first + segment) + lane];
+-            for (out, &w) in row.iter_mut().zip(weights) {
+-                *out += scale * w;
+-            }
++    let row = opening_weights(&claim.weights, &segments, &slots, first, count);
++    Ok((slot, row, value))
++}
++
++fn opening_weights<const WIDTH: usize>(
++    weights: &[E],
++    segments: &[E],
++    slots: &[E],
++    first: usize,
++    count: usize,
++) -> [E; WIDTH] {
++    let mut row = [ZERO; WIDTH];
++    for (lane, weights) in weights.chunks(K_BITS).enumerate() {
++        // The position weights are shared by every segment. Sum the slot scales
++        // for this lane before multiplying by any of its position weights.
++        let scale = E::sum((0..count).map(|m| segments[m] * slots[STATE_LANES * (first + m) + lane]));
++        for (out, &weight) in row.iter_mut().zip(weights) {
++            *out += scale * weight;
+         }
+     }
+-    Ok((slot, row, value))
++    row
+ }
+ 
+ /// What the reduction leaves: the committed segment outputs as words at one point of q_keccak, if any segment's
+@@ -276,16 +287,16 @@ pub(crate) fn verify_keccak(
+     // The committed outputs, whose instance weights are an eq already: slice 0 holds the slot's weight, the others x^z times it.
+     let mut outputs = None;
+     if shape.segments() > 1 {
+-        let (slot, weights, value) = open(transcript, shape, &first, 1, shape.segments() - 1, committed)?;
++        let (slot, [weight], value) = open::<1>(transcript, shape, &first, 1, shape.segments() - 1, committed)?;
+         let word = transcript.next_scalar()?;
+         if transcript.checked() {
+-            require(weights[0] * word == value, VerifierError::KeccakOutputOpening)?;
++            require(weight * word == value, VerifierError::KeccakOutputOpening)?;
+         }
+         outputs = Some(([instance, &slot].concat(), word));
+     }
+     // The inputs: the instances of a pack first, then the slot.
+     let (low, value) = sumcheck(transcript, claim.value, 3, &[None; PACK_BITS])?;
+-    let (slot, weights, value) = open(transcript, shape, &claim, 0, shape.segments(), value)?;
++    let (slot, weights, value) = open::<K_BITS>(transcript, shape, &claim, 0, shape.segments(), value)?;
+     let slices = transcript.next_scalars(K_BITS)?;
+     if transcript.checked() {
+         require(
+@@ -300,6 +311,10 @@ pub(crate) fn verify_keccak(
+     })
+ }
+ 
++#[cfg(test)]
++#[path = "keccak_opening_replay.rs"]
++mod opening_replay;
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/verifier/src/keccak_opening_replay.rs b/crates/verifier/src/keccak_opening_replay.rs
+new file mode 100644
+index 0000000..b08d6bf
+--- /dev/null
++++ b/crates/verifier/src/keccak_opening_replay.rs
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: MIT OR Apache-2.0
++use std::hint::black_box;
++use std::time::{Duration, Instant};
++
++use super::*;
++
++/// Reference from `open` at leanVM d3228718. The output call used only bit 0.
++fn dense_weights(weights: &[E], segments: &[E], slots: &[E], first: usize, count: usize) -> [E; K_BITS] {
++    let mut row = [ZERO; K_BITS];
++    for segment in 0..count {
++        for (lane, weights) in weights.chunks(K_BITS).enumerate() {
++            let scale = segments[segment] * slots[STATE_LANES * (first + segment) + lane];
++            for (out, &w) in row.iter_mut().zip(weights) {
++                *out += scale * w;
++            }
++        }
++    }
++    row
++}
++
++fn coefficients(seed: u64, shape: KeccakShape) -> (Vec<E>, Vec<E>, Vec<E>) {
++    let mut x = seed;
++    let mut next = || {
++        x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
++        let mut z = x;
++        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++        z ^ (z >> 31)
++    };
++    let mut point = |n| (0..n).map(|_| E::new(next(), next())).collect::<Vec<_>>();
++    let weights = point(BITS);
++    let segments = eq_kernel(&point(log2_ceil(shape.segments() as u64)));
++    let slots = eq_kernel(&point(shape.slot_bits()));
++    (weights, segments, slots)
++}
++
++#[test]
++fn factored_openings_match_all_depths() {
++    for depth in [1, 2, 3, 4, 6, 8, 12, 24] {
++        let shape = KeccakShape { log_steps: 9, depth };
++        let count = shape.segments();
++        for seed in 0..8 {
++            let (weights, mut segments, mut slots) = coefficients(seed, shape);
++            if seed == 0 {
++                segments.fill(ZERO);
++                segments[count - 1] = ONE;
++                slots.fill(ZERO);
++                slots[25 * (count - 1) + 24] = ONE;
++            }
++            let dense = dense_weights(&weights, &segments, &slots, 0, count);
++            assert_eq!(opening_weights::<K_BITS>(&weights, &segments, &slots, 0, count), dense);
++            if count > 1 {
++                let dense = dense_weights(&weights, &segments, &slots, 1, count - 1);
++                assert_eq!(
++                    opening_weights::<1>(&weights, &segments, &slots, 1, count - 1),
++                    [dense[0]]
++                );
++            }
++        }
++    }
++}
++
++fn measure(mut f: impl FnMut() -> ([E; K_BITS], E)) -> (Duration, ([E; K_BITS], E)) {
++    const REPEATS: usize = 32;
++    let start = Instant::now();
++    let mut result = f();
++    for _ in 1..REPEATS {
++        result = black_box(f());
++    }
++    (start.elapsed() / REPEATS as u32, result)
++}
++
++#[test]
++#[ignore = "run alone for timing measurements"]
++fn profile_opening_weights() {
++    for depth in [1, 4, 12, 24] {
++        let shape = KeccakShape { log_steps: 9, depth };
++        let count = shape.segments();
++        let mut dense_times = Vec::new();
++        let mut factored_times = Vec::new();
++        for seed in 0u64..10 {
++            let (weights, segments, slots) = coefficients(seed, shape);
++            let args = || (black_box(&weights[..]), black_box(&segments[..]), black_box(&slots[..]));
++            let dense = || {
++                measure(|| {
++                    let (w, seg, slot) = args();
++                    let output = if count > 1 {
++                        dense_weights(w, seg, slot, 1, count - 1)[0]
++                    } else {
++                        ZERO
++                    };
++                    (dense_weights(w, seg, slot, 0, count), output)
++                })
++            };
++            let factored = || {
++                measure(|| {
++                    let (w, seg, slot) = args();
++                    let output = if count > 1 {
++                        opening_weights::<1>(w, seg, slot, 1, count - 1)[0]
++                    } else {
++                        ZERO
++                    };
++                    (opening_weights::<K_BITS>(w, seg, slot, 0, count), output)
++                })
++            };
++            let (dense, factored) = if seed.is_multiple_of(2) {
++                (dense(), factored())
++            } else {
++                let factored = factored();
++                (dense(), factored)
++            };
++            assert_eq!(dense.1, factored.1);
++            if seed != 0 {
++                dense_times.push(dense.0);
++                factored_times.push(factored.0);
++            }
++        }
++        dense_times.sort_unstable();
++        factored_times.sort_unstable();
++        println!(
++            "depth={depth} dense_median_ns={} factored_median_ns={}",
++            dense_times[4].as_nanos(),
++            factored_times[4].as_nanos()
++        );
++    }
++}
