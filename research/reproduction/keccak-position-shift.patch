@@ -1,0 +1,241 @@
+diff --git a/crates/stable_prover/keccak_gkr/src/layer.rs b/crates/stable_prover/keccak_gkr/src/layer.rs
+index 4d6606c..963547d 100644
+--- a/crates/stable_prover/keccak_gkr/src/layer.rs
++++ b/crates/stable_prover/keccak_gkr/src/layer.rs
+@@ -154,19 +154,55 @@ impl Sumcheck {
+ /// Step 4: the sumcheck of `sum over j of w[j] (kappa T[j] + (kappa + T[j + 1]) T[j + 2])` over the bit
+ /// position, `T` being `folded`, the state at the bound pack and segment. Returns its point and `T`, `T[j + 1]` and
+ /// `T[j + 2]` there.
+-fn prove_positions(ps: &mut ProverState, weights: &[F128], folded: Vec<F128>, kappa: F128) -> (Vec<F128>, [F128; 3]) {
++fn prove_positions(
++    ps: &mut ProverState,
++    weights: &[F128],
++    mut folded: Vec<F128>,
++    kappa: F128,
++) -> (Vec<F128>, [F128; 3]) {
++    const SLICES: usize = 64;
+     let cube = 1 << LOCAL_BITS;
+-    let shift = |k: usize| -> Vec<F128> {
+-        (0..cube)
+-            .map(|j| if j < BITS { folded[along(j, k)] } else { F128::ZERO })
+-            .collect()
+-    };
+-    let mut t: [Vec<F128>; 3] = [0, 1, 2].map(shift);
++    assert!(folded.len() >= BITS);
++    folded.truncate(BITS);
++    folded.resize(cube, F128::ZERO);
+     let mut w = weights.to_vec();
+     w.resize(cube, F128::ZERO);
+     let mut point = Vec::with_capacity(LOCAL_BITS);
+-    for _ in 0..LOCAL_BITS {
+-        ps.add_round_poly(&position_round(&w, &t, kappa), false);
++
++    // The first six variables bind z within each lane, so folding commutes with
++    // taking a neighbor at the same z. Route the three reads into one table.
++    let mut width = SLICES;
++    let shifted_lane = |lane, k| {
++        if lane < BITS / SLICES {
++            along(lane * SLICES, k) / SLICES
++        } else {
++            lane
++        }
++    };
++    while width > 1 {
++        let pairs = (0..cube / SLICES).flat_map(|lane| {
++            let rows = [0, 1, 2].map(|k| {
++                let start = shifted_lane(lane, k) * width;
++                &folded[start..start + width]
++            });
++            adjacent_pairs(rows)
++        });
++        ps.add_round_poly(&position_round(&w, pairs, kappa), false);
++        let challenge = ps.sample();
++        point.push(challenge);
++        w = fold(&w, 1, challenge);
++        folded = fold(&folded, 1, challenge);
++        width /= 2;
++    }
++
++    // The remaining variables bind the lane itself. Make the shifted lane
++    // tables before binding any of those variables.
++    let shift = |k| (0..folded.len()).map(|lane| folded[shifted_lane(lane, k)]).collect();
++    let (t1, t2) = (shift(1), shift(2));
++    let mut t = [folded, t1, t2];
++    for _ in point.len()..LOCAL_BITS {
++        let pairs = adjacent_pairs(t.each_ref().map(Vec::as_slice));
++        ps.add_round_poly(&position_round(&w, pairs, kappa), false);
+         let challenge = ps.sample();
+         point.push(challenge);
+         w = fold(&w, 1, challenge);
+@@ -175,13 +211,18 @@ fn prove_positions(ps: &mut ProverState, weights: &[F128], folded: Vec<F128>, ka
+     (point, t.map(|v| v[0]))
+ }
+ 
++fn adjacent_pairs(rows: [&[F128]; 3]) -> impl Iterator<Item = [[F128; 2]; 3]> + '_ {
++    let [t0, t1, t2] = rows.map(|row| row.as_chunks::<2>().0);
++    t0.iter().zip(t1).zip(t2).map(|((a, b), c)| [*a, *b, *c])
++}
++
+ /// The coefficients of a round of step 4 in the variable it binds, the lowest.
+-fn position_round(w: &[F128], t: &[Vec<F128>; 3], kappa: F128) -> [F128; 4] {
++fn position_round(w: &[F128], pairs: impl Iterator<Item = [[F128; 2]; 3]>, kappa: F128) -> [F128; 4] {
+     let mut h = [F128::ZERO; 4];
+-    for i in 0..w.len() / 2 {
++    for (&w, [t0, t1, t2]) in w.as_chunks::<2>().0.iter().zip(pairs) {
+         // Each factor as `a + b X`.
+-        let line = |v: &[F128]| (v[2 * i], v[2 * i] + v[2 * i + 1]);
+-        let (w, t0, t1, t2) = (line(w), line(&t[0]), line(&t[1]), line(&t[2]));
++        let line = |[lo, hi]: [F128; 2]| (lo, lo + hi);
++        let (w, t0, t1, t2) = (line(w), line(t0), line(t1), line(t2));
+         let u = (kappa + t1.0, t1.1);
+         let a = [
+             kappa * t0.0 + u.0 * t2.0,
+@@ -195,3 +236,7 @@ fn position_round(w: &[F128], t: &[Vec<F128>; 3], kappa: F128) -> [F128; 4] {
+     }
+     h
+ }
++
++#[cfg(test)]
++#[path = "position_replay.rs"]
++mod position_replay;
+diff --git a/crates/stable_prover/keccak_gkr/src/position_replay.rs b/crates/stable_prover/keccak_gkr/src/position_replay.rs
+new file mode 100644
+index 0000000..8d907c7
+--- /dev/null
++++ b/crates/stable_prover/keccak_gkr/src/position_replay.rs
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: MIT OR Apache-2.0
++use std::hint::black_box;
++use std::time::{Duration, Instant};
++
++use primitives::test_rng::Rng;
++
++use super::*;
++
++type Prove = fn(&mut ProverState, &[F128], Vec<F128>, F128) -> (Vec<F128>, [F128; 3]);
++
++fn input(seed: u64) -> (Vec<F128>, Vec<F128>, F128) {
++    let mut rng = Rng::new(seed);
++    let mut random_field = || F128::new(rng.next_u64(), rng.next_u64());
++    let w = (0..BITS).map(|_| random_field()).collect();
++    let t = (0..BITS).map(|_| random_field()).collect();
++    (w, t, random_field())
++}
++
++fn execute(prove: Prove, weights: &[F128], table: Vec<F128>, kappa: F128) -> (Vec<u8>, Vec<F128>, [F128; 3], F128) {
++    let mut state = ProverState::from_label(b"keccak-position-shift-replay");
++    state.add_scalar(F128::new(19, 91));
++    let (point, result) = prove(&mut state, weights, table, kappa);
++    state.add_scalars(&result);
++    let next = state.sample();
++    (state.into_proof().to_bytes(), point, result, next)
++}
++
++#[test]
++fn shifted_reads_match_the_dense_transcript() {
++    for seed in 1..=16 {
++        let (mut weights, mut table, kappa) = input(seed);
++        match seed {
++            1 => weights.fill(F128::ZERO),
++            2 => table.fill(F128::ONE),
++            3 => table.fill(F128::ZERO),
++            _ => {}
++        }
++        assert_eq!(
++            execute(prove_positions_dense, &weights, table.clone(), kappa),
++            execute(prove_positions, &weights, table, kappa),
++            "transcript or opening mismatch on seed {seed}"
++        );
++    }
++}
++
++fn measure(f: Prove, w: &[F128], table: &[F128], kappa: F128) -> Duration {
++    const REPEATS: u32 = 32;
++    let mut elapsed = Duration::ZERO;
++    for _ in 0..REPEATS {
++        let mut state = ProverState::from_label(b"keccak-position-shift-replay");
++        let row = table.to_vec();
++        let start = Instant::now();
++        black_box(f(&mut state, black_box(w), row, kappa));
++        elapsed += start.elapsed();
++    }
++    elapsed / REPEATS
++}
++
++#[test]
++#[ignore = "run alone for timing measurements"]
++fn profile_position_shift() {
++    let mut dense = Vec::new();
++    let mut shared = Vec::new();
++    for seed in 1u64..=10 {
++        let (weights, table, kappa) = input(seed);
++        let (a, b) = if seed.is_multiple_of(2) {
++            (
++                measure(prove_positions_dense, &weights, &table, kappa),
++                measure(prove_positions, &weights, &table, kappa),
++            )
++        } else {
++            let b = measure(prove_positions, &weights, &table, kappa);
++            (measure(prove_positions_dense, &weights, &table, kappa), b)
++        };
++        if seed != 1 {
++            dense.push(a);
++            shared.push(b);
++        }
++    }
++    dense.sort_unstable();
++    shared.sort_unstable();
++    println!(
++        "dense_median_ns={} shared_median_ns={}",
++        dense[4].as_nanos(),
++        shared[4].as_nanos()
++    );
++}
++
++// Dense implementation from the pinned layer.rs.
++fn prove_positions_dense(
++    ps: &mut ProverState,
++    weights: &[F128],
++    folded: Vec<F128>,
++    kappa: F128,
++) -> (Vec<F128>, [F128; 3]) {
++    let cube = 1 << LOCAL_BITS;
++    let shift = |k: usize| -> Vec<F128> {
++        (0..cube)
++            .map(|j| if j < BITS { folded[along(j, k)] } else { F128::ZERO })
++            .collect()
++    };
++    let mut t: [Vec<F128>; 3] = [0, 1, 2].map(shift);
++    let mut w = weights.to_vec();
++    w.resize(cube, F128::ZERO);
++    let mut point = Vec::with_capacity(LOCAL_BITS);
++    for _ in 0..LOCAL_BITS {
++        ps.add_round_poly(&dense_position_round(&w, &t, kappa), false);
++        let challenge = ps.sample();
++        point.push(challenge);
++        w = fold(&w, 1, challenge);
++        t = t.map(|v| fold(&v, 1, challenge));
++    }
++    (point, t.map(|v| v[0]))
++}
++
++/// The coefficients of a round of step 4 in the variable it binds, the lowest.
++fn dense_position_round(w: &[F128], t: &[Vec<F128>; 3], kappa: F128) -> [F128; 4] {
++    let mut h = [F128::ZERO; 4];
++    for i in 0..w.len() / 2 {
++        // Each factor as `a + b X`.
++        let line = |v: &[F128]| (v[2 * i], v[2 * i] + v[2 * i + 1]);
++        let (w, t0, t1, t2) = (line(w), line(&t[0]), line(&t[1]), line(&t[2]));
++        let u = (kappa + t1.0, t1.1);
++        let a = [
++            kappa * t0.0 + u.0 * t2.0,
++            kappa * t0.1 + u.0 * t2.1 + u.1 * t2.0,
++            u.1 * t2.1,
++        ];
++        h[0] += w.0 * a[0];
++        h[1] += w.0 * a[1] + w.1 * a[0];
++        h[2] += w.0 * a[2] + w.1 * a[1];
++        h[3] += w.1 * a[2];
++    }
++    h
++}
