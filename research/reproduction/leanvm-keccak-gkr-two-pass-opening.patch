@@ -1,0 +1,302 @@
+diff --git a/crates/stable_prover/keccak_gkr/src/open.rs b/crates/stable_prover/keccak_gkr/src/open.rs
+index 962db24..eb60862 100644
+--- a/crates/stable_prover/keccak_gkr/src/open.rs
++++ b/crates/stable_prover/keccak_gkr/src/open.rs
+@@ -56,38 +56,26 @@ fn slot_weights(shape: Shape, claim: &Claim, first: usize, count: usize) -> Vec<
+     out
+ }
+ 
+-/// Every slot of the committed block at a pack `point`, keeping the sixteen instances of a pack
+-/// apart: entry `(i + 16 * slot) * 64 + z` is the sum over packs `y` of `eq(point, y)` times bit
+-/// `z` of slot `slot` of instance `16 * y + i`. An opening is of the whole block, so the slots the
+-/// claim puts no weight on are evaluated too: the spare ones past [`Shape::slots`] carry other
+-/// columns (`lean_vm_core::cpu::keccak_value`), and the fold that follows must see them.
+-///
+-/// The words of 64 packs, bit-transposed, give per `z` a row of 64 bits, one per pack, whose weighted sum is a
+-/// [`BitFold`] of those packs' weights.
+-fn slices(shape: Shape, committed: &[F64], point: &[F128]) -> Vec<F128> {
+-    let n = shape.n();
++/// Prepare one weighted bit fold per chunk of up to 64 packs.
++fn pack_folds(point: &[F128]) -> Vec<BitFold> {
+     let eq = eq_table(point);
+-    let chunks = eq.len().div_ceil(64);
+-    let folds: Vec<BitFold> = parallel::map_collect(chunks, |chunk| {
++    parallel::map_collect(eq.len().div_ceil(64), |chunk| {
+         let weights: [F128; 64] = std::array::from_fn(|t| eq.get(64 * chunk + t).copied().unwrap_or(F128::ZERO));
+         BitFold::new(&weights)
+-    });
+-    let slots: Vec<Vec<F128>> = parallel::map_collect(1 << shape.slot_log(), |slot| {
+-        let words = &committed[slot * n..][..n];
+-        let mut out = vec![F128::ZERO; 16 * 64];
+-        for (i, out) in out.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+-            for chunk in 0..chunks {
+-                let mut rows: [u64; 64] =
+-                    std::array::from_fn(|t| words.get(16 * (64 * chunk + t) + i).map_or(0, |w| w.0));
+-                transpose64(&mut rows);
+-                for (out, row) in out.iter_mut().zip(rows) {
+-                    *out += folds[chunk].fold_row(&row.to_le_bytes());
+-                }
+-            }
++    })
++}
++
++/// For one slot and low instance index `i`, evaluate each bit column at the high pack point.
++fn instance_slices(words: &[F64], folds: &[BitFold], i: usize) -> [F128; 64] {
++    let mut out = [F128::ZERO; 64];
++    for (chunk, fold) in folds.iter().enumerate() {
++        let mut rows: [u64; 64] = std::array::from_fn(|t| words.get(16 * (64 * chunk + t) + i).map_or(0, |w| w.0));
++        transpose64(&mut rows);
++        for (value, row) in out.iter_mut().zip(rows) {
++            *value += fold.fold_row(&row.to_le_bytes());
+         }
+-        out
+-    });
+-    slots.concat()
++    }
++    out
+ }
+ 
+ /// The weight a word-level claim puts on each slot of the committed segment outputs, every
+@@ -129,28 +117,45 @@ pub fn open_outputs(
+ /// Open the claim on the inputs: the instances of a pack first, then the slot. Returns the opening's point.
+ pub fn open_inputs(ps: &mut ProverState, shape: Shape, committed: &[F64], claim: &Claim) -> Vec<F128> {
+     let pack = &claim.point[..shape.pack_vars()];
+-    let folded = slices(shape, committed, pack);
++    let folds = pack_folds(pack);
++    let n = shape.n();
++    let slots = 1 << shape.slot_log();
+     let weights = slot_weights(shape, claim, 0, shape.segments());
+-    // Per instance of a pack, the weighted sum over slots and positions.
+-    let per_instance: Vec<F128> = (0..16)
+-        .map(|i| {
+-            (0..1usize << shape.slot_log())
+-                .map(|slot| dot(&folded[(i + 16 * slot) * 64..][..64], &weights[slot * 64..][..64]))
+-                .sum()
+-        })
+-        .collect();
+-    let (_, mu, low) = product_sumcheck(ps, per_instance, claim.mu.to_vec(), 1, F128::ONE);
+-    // The slots of the stack at that instance: entry `(i + 16 * slot) * 64 + z` folds over `i`.
+-    let mut at_instance = vec![F128::ZERO; 64 << shape.slot_log()];
++    // Each worker reduces slot rows to sixteen totals before the low challenge is known.
++    // `slot_weights` leaves the slots past `shape.slots()` zero.
++    let per_instance = parallel::map_reduce(
++        shape.slots(),
++        || [F128::ZERO; 16],
++        |slot| {
++            let words = &committed[slot * n..][..n];
++            let weights = &weights[slot * 64..][..64];
++            std::array::from_fn(|i| dot(&instance_slices(words, &folds, i), weights))
++        },
++        |mut totals, partial| {
++            for (total, value) in totals.iter_mut().zip(partial) {
++                *total += value;
++            }
++            totals
++        },
++    );
++    let (_, mu, low) = product_sumcheck(ps, per_instance.to_vec(), claim.mu.to_vec(), 1, F128::ONE);
++    // Recompute each row after the challenge. The spare slots also belong to the opening.
++    let mut at_instance = vec![F128::ZERO; 64 * slots];
+     let low_eq = eq_table(&low);
+-    for (slot, out) in at_instance.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+-        for i in 0..16 {
+-            for z in 0..64 {
+-                out[z] += low_eq[i] * folded[(i + 16 * slot) * 64 + z];
++    parallel::chunks_mut(&mut at_instance, 64, |slot, out| {
++        let words = &committed[slot * n..][..n];
++        for (i, &weight) in low_eq.iter().enumerate() {
++            for (value, slice) in out.iter_mut().zip(instance_slices(words, &folds, i)) {
++                *value += weight * slice;
+             }
+         }
+-    }
++    });
++    drop(folds);
+     let (slices, _, slot) = product_sumcheck(ps, at_instance, weights, 64, mu[0]);
+     ps.add_scalars(&slices);
+     [&low, pack, &slot].concat()
+ }
++
++#[cfg(test)]
++#[path = "opening_replay.rs"]
++mod replay;
+diff --git a/crates/stable_prover/keccak_gkr/src/opening_replay.rs b/crates/stable_prover/keccak_gkr/src/opening_replay.rs
+new file mode 100644
+index 0000000..acb2c37
+--- /dev/null
++++ b/crates/stable_prover/keccak_gkr/src/opening_replay.rs
+@@ -0,0 +1,174 @@
++// SPDX-License-Identifier: MIT OR Apache-2.0
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
++use std::time::{Duration, Instant};
++
++use primitives::test_rng::Rng;
++
++use super::*;
++
++struct Meter;
++
++static LIVE: AtomicUsize = AtomicUsize::new(0);
++static PEAK: AtomicUsize = AtomicUsize::new(0);
++
++impl Meter {
++    fn added(bytes: usize) {
++        let live = LIVE.fetch_add(bytes, Relaxed) + bytes;
++        PEAK.fetch_max(live, Relaxed);
++    }
++}
++
++// SAFETY: all allocation operations are forwarded to System with the original layouts.
++unsafe impl GlobalAlloc for Meter {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        let ptr = unsafe { System.alloc(layout) };
++        if !ptr.is_null() {
++            Self::added(layout.size());
++        }
++        ptr
++    }
++
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        LIVE.fetch_sub(layout.size(), Relaxed);
++        unsafe { System.dealloc(ptr, layout) };
++    }
++}
++
++#[global_allocator]
++static ALLOCATOR: Meter = Meter;
++
++fn input(shape: Shape, seed: u64) -> (Vec<F64>, Claim) {
++    let mut rng = Rng::new(seed);
++    let words = (0..1 << shape.stack_log()).map(|_| F64(rng.next_u64())).collect();
++    let mut random_field = || F128::new(rng.next_u64(), rng.next_u64());
++    let claim = Claim {
++        mu: std::array::from_fn(|_| random_field()),
++        point: (0..(shape.pack_vars() + shape.seg_log()))
++            .map(|_| random_field())
++            .collect(),
++        weights: (0..BITS).map(|_| random_field()).collect(),
++    };
++    (words, claim)
++}
++
++type Open = fn(&mut ProverState, Shape, &[F64], &Claim) -> Vec<F128>;
++
++fn run(open: Open, shape: Shape, words: &[F64], claim: &Claim) -> (Vec<u8>, Vec<F128>, F128, Duration, usize) {
++    let mut state = ProverState::from_label(b"keccak-opening-replay");
++    state.add_scalar(F128::new(17, 91));
++    let start_bytes = LIVE.load(Relaxed);
++    PEAK.store(start_bytes, Relaxed);
++    let started = Instant::now();
++    let point = open(&mut state, shape, words, claim);
++    let elapsed = started.elapsed();
++    let peak = PEAK.load(Relaxed).saturating_sub(start_bytes);
++    let next = state.sample();
++    (state.into_proof().to_bytes(), point, next, elapsed, peak)
++}
++
++fn check(shape: Shape, seed: u64) -> (Duration, Duration, usize, usize) {
++    let (words, claim) = input(shape, seed);
++    let (dense, two_pass) = if seed.is_multiple_of(2) {
++        let dense = run(dense_open_inputs, shape, &words, &claim);
++        (dense, run(open_inputs, shape, &words, &claim))
++    } else {
++        let two_pass = run(open_inputs, shape, &words, &claim);
++        (run(dense_open_inputs, shape, &words, &claim), two_pass)
++    };
++    let (dense_proof, dense_point, dense_next, dense_time, dense_peak) = dense;
++    let (two_proof, two_point, two_next, two_time, two_peak) = two_pass;
++    assert_eq!(dense_proof, two_proof, "proof bytes at depth {}", shape.depth());
++    assert_eq!(dense_point, two_point, "opening point at depth {}", shape.depth());
++    assert_eq!(dense_next, two_next, "next challenge at depth {}", shape.depth());
++    (dense_time, two_time, dense_peak, two_peak)
++}
++
++#[test]
++fn matches_dense_opening() {
++    for depth in [1, 2, 3, 4, 6, 8, 12, 24] {
++        check(Shape::new(377, depth), depth as u64);
++    }
++    // More than one pack chunk, arbitrary committed values even in spare slots.
++    check(Shape::new(1250, 12), 57);
++}
++
++#[test]
++#[ignore = "run alone for uncontended allocation and timing measurements"]
++fn profile_opening() {
++    parallel::set_num_threads(4);
++    parallel::init();
++    for depth in [1, 4, 12, 24] {
++        let shape = Shape::new(2048, depth);
++        check(shape, 48);
++        let mut measurements = (0..5).map(|seed| check(shape, seed)).collect::<Vec<_>>();
++        measurements.sort_unstable_by_key(|m| m.0);
++        let dense_time = measurements[2].0;
++        measurements.sort_unstable_by_key(|m| m.1);
++        let two_time = measurements[2].1;
++        let dense_peak = measurements.iter().map(|m| m.2).max().unwrap();
++        let two_peak = measurements.iter().map(|m| m.3).max().unwrap();
++        assert!(two_peak < dense_peak);
++        println!(
++            "depth={depth} n={} dense_bytes={dense_peak} two_pass_bytes={two_peak} dense_us={} two_pass_us={}",
++            shape.n(),
++            dense_time.as_micros(),
++            two_time.as_micros()
++        );
++    }
++}
++
++// Dense baseline copied from the pinned open.rs for a byte-for-byte replay.
++fn slices(shape: Shape, committed: &[F64], point: &[F128]) -> Vec<F128> {
++    let n = shape.n();
++    let eq = eq_table(point);
++    let chunks = eq.len().div_ceil(64);
++    let folds: Vec<BitFold> = parallel::map_collect(chunks, |chunk| {
++        let weights: [F128; 64] = std::array::from_fn(|t| eq.get(64 * chunk + t).copied().unwrap_or(F128::ZERO));
++        BitFold::new(&weights)
++    });
++    let slots: Vec<Vec<F128>> = parallel::map_collect(1 << shape.slot_log(), |slot| {
++        let words = &committed[slot * n..][..n];
++        let mut out = vec![F128::ZERO; 16 * 64];
++        for (i, out) in out.as_chunks_mut::<64>().0.iter_mut().enumerate() {
++            for chunk in 0..chunks {
++                let mut rows: [u64; 64] =
++                    std::array::from_fn(|t| words.get(16 * (64 * chunk + t) + i).map_or(0, |w| w.0));
++                transpose64(&mut rows);
++                for (out, row) in out.iter_mut().zip(rows) {
++                    *out += folds[chunk].fold_row(&row.to_le_bytes());
++                }
++            }
++        }
++        out
++    });
++    slots.concat()
++}
++
++fn dense_open_inputs(ps: &mut ProverState, shape: Shape, committed: &[F64], claim: &Claim) -> Vec<F128> {
++    let pack = &claim.point[..shape.pack_vars()];
++    let folded = slices(shape, committed, pack);
++    let weights = slot_weights(shape, claim, 0, shape.segments());
++    // Per instance of a pack, the weighted sum over slots and positions.
++    let per_instance: Vec<F128> = (0..16)
++        .map(|i| {
++            (0..1usize << shape.slot_log())
++                .map(|slot| dot(&folded[(i + 16 * slot) * 64..][..64], &weights[slot * 64..][..64]))
++                .sum()
++        })
++        .collect();
++    let (_, mu, low) = product_sumcheck(ps, per_instance, claim.mu.to_vec(), 1, F128::ONE);
++    // The slots of the stack at that instance: entry `(i + 16 * slot) * 64 + z` folds over `i`.
++    let mut at_instance = vec![F128::ZERO; 64 << shape.slot_log()];
++    let low_eq = eq_table(&low);
++    for (slot, out) in at_instance.as_chunks_mut::<64>().0.iter_mut().enumerate() {
++        for i in 0..16 {
++            for z in 0..64 {
++                out[z] += low_eq[i] * folded[(i + 16 * slot) * 64 + z];
++            }
++        }
++    }
++    let (slices, _, slot) = product_sumcheck(ps, at_instance, weights, 64, mu[0]);
++    ps.add_scalars(&slices);
++    [&low, pack, &slot].concat()
++}
