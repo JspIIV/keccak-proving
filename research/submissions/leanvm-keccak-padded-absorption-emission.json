@@ -1,0 +1,55 @@
+{
+  "schema_version": 3,
+  "problem": "keccak-proving",
+  "kind": "lemma",
+  "title": "Prove 24-round Keccak padding trace and sparse absorption XOR bound",
+  "claim": "The pinned leanVM Keccak-256 stream supplies the same 136-byte padded block trace for every partition of a byte message. The compiler's alternating nine-cell windows recover all rate byte addresses and link the correct adjacent layouts. For n = floor(message bytes / 136) + 1 blocks, the emission uses 24n permutation rounds, and guarded cell absorption uses at most 1152n bit XORs with no multiplication in the modeled cell-mixing step.",
+  "novelty": "Searched all-state Keccak PRs and the current research branch for emit_keccak_message, pad_tail_in_place, sponge_run and alternating rate-cell layouts. Prior padded-block counts and EthLib padding characterization do not establish chunk-invariant input traces, the shared compiler windows or the XOR budget of guarded cell absorption.",
+  "prior_art": [
+    {
+      "reference": "https://github.com/MuncleUscles/keccak-proving/pull/111",
+      "relationship": "Exact aligned-padding block count; the present proof adds the stream/compiler address refinement and absorption XOR bound."
+    },
+    {
+      "reference": "https://github.com/MuncleUscles/keccak-proving/pull/619",
+      "relationship": "EthLib padding characterization; this theorem follows leanVM's emitted rate windows and guarded state mixing."
+    }
+  ],
+  "research_direction": "Concrete absorption-cost component for byte-aligned pad10*1 Keccak-256 with 24-round permutation blocks.",
+  "provenance": {
+    "mode": "formalization",
+    "discovery_basis": "Connected byte-stream padding to the compiler's alternating 16-byte cell windows and counted the actual nonzero state-XOR branches prior to optimization.",
+    "sources": [
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/zkdsl_compiler/src/lower/builtins.rs#L270-L399",
+        "title": "Keccak opcode emission and zero-eliding state XORs",
+        "authors": [
+          "leanEthereum/leanVM contributors"
+        ],
+        "relationship": "Alternating cell starts, parity handoff, nine-cell guards and sparse absorption branches.",
+        "priority_evidence": "Git blob 4e489275b04d1a51da287747ffd2a1bd9fa5bbd2 at daa95928."
+      },
+      {
+        "reference": "https://github.com/leanEthereum/leanVM/blob/daa959283d51d0c63bb85b475db02f271df5ba84/crates/keccak256/src/lib.rs#L121-L185",
+        "title": "Keccak-256 streaming absorption",
+        "authors": [
+          "leanEthereum/leanVM contributors"
+        ],
+        "relationship": "Streaming buffering, rate blocks, and byte-aligned pad10*1 finalization.",
+        "priority_evidence": "Git blob 6de43bf247de6481867279f8978e05e858863c17 at daa95928."
+      }
+    ]
+  },
+  "evidence": {
+    "kind": "formal",
+    "artifact_path": "research/artifacts/leanvm-keccak-padded-absorption-emission.json",
+    "reproduce": "Run pnp check research/submissions/leanvm-keccak-padded-absorption-emission.json --lean with pinned tools. The selected theorem is KS.emission_trace_correct. Local Lean 4.36.0 trust-zero with warnings as errors and native canonical rendering were run."
+  },
+  "dependencies": [],
+  "attribution": {
+    "wallet": "0xC5Dcc18f5b320CBc9873c01Ba3df2876690D002C",
+    "license": "CC0-1.0 OR MIT OR Apache-2.0",
+    "contributions": "JspIIV contributes the streaming trace, parity layout and absorption cost proofs. Rust source is attributed to leanEthereum/leanVM."
+  },
+  "limitations": "Counts bit XORs inside the modeled state-absorption cells before optimization, using 128 bit XORs per active cell. The bound excludes padding injection, cell copies, any compiler optimizations, and XORs/ANDs inside the 24-round permutation. It does not establish a total circuit bound, a GKR soundness result, or runtime performance."
+}
